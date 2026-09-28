@@ -18,6 +18,7 @@
 #include <libcouchbase/couchbase.h>
 #include <cassert>
 #include <string>
+#include <cassert>
 
 static void get_callback(lcb_INSTANCE *, int, const lcb_RESPGET *resp)
 {
