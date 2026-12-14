@@ -484,7 +484,7 @@ oi_bootstrap_evidence() {
     local out="${OI_LOG_DIR}/bootstrap-evidence.txt"
     {
         echo "=== server: the client's own config requests (http_access.log) ==="
-        echo "# One completed GET .../nodeServicesStreaming/ per instance the"
+        echo "# One completed GET .../nodeServicesStreaming per instance the"
         echo "# tests destroyed -- the entry is written when the stream closes,"
         echo "# which is why the status reads 200 chunked and carries a duration."
         echo "# The authenticated user is the token subject, so a 401 here is the"

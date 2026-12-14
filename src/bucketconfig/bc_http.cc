@@ -248,7 +248,7 @@ lcb_STATUS HttpProvider::setup_request_header(const lcb_host_t &host)
             }
             request_buf.append(settings().bucket);
         } else {
-            request_buf.append(REQBUCKET_BUCKETLESS_PREFIX);
+            request_buf.append(REQBUCKET_BUCKETLESS_URI);
         }
     } else {
         return LCB_ERR_INVALID_ARGUMENT;
