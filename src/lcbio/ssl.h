@@ -91,14 +91,24 @@ int lcbio_ssl_add_der_cert(lcbio_pSSLCTX sctx, const unsigned char *der, long le
 /** Add a DER certificate to @p sctx's disallowed list. Returns 1 if on the list, 0 on bad input. */
 int lcbio_ssl_add_disallowed_der_cert(lcbio_pSSLCTX sctx, const unsigned char *der, long len);
 
+struct X509_VERIFY_PARAM_st;
+struct ssl_st;
+
 /**
  * Require the peer certificate to match @p host: an IP literal must match an
  * IP address SAN, anything else a DNS name.
  *
  * @return 1 on success, 0 on bad arguments or allocation failure.
  */
-struct X509_VERIFY_PARAM_st;
 int lcbio_ssl_set_expected_host(struct X509_VERIFY_PARAM_st *param, const char *host);
+
+/**
+ * Send @p host as the TLS server name (SNI), without a trailing dot. An IP
+ * literal is not a valid server name and is left out.
+ *
+ * @return 1 if set or left out, 0 on bad arguments or a name OpenSSL rejects.
+ */
+int lcbio_ssl_set_server_name(struct ssl_st *ssl, const char *host);
 #else
 #define lcbio_ssl_new lcbio_ssl_new__fallback
 #endif

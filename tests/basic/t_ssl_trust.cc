@@ -24,6 +24,7 @@
 
 #include <lcbio/ssl.h>
 #include <openssl/err.h>
+#include <openssl/ssl.h>
 #include <openssl/x509.h>
 
 /* Self-signed P-256 certificate, "CN=lcb test trust anchor" */
@@ -173,6 +174,69 @@ TEST(SslHostTest, RejectsInvalidArguments)
     EXPECT_EQ(0, lcbio_ssl_set_expected_host(param, nullptr));
     EXPECT_EQ(0, lcbio_ssl_set_expected_host(param, ""));
     X509_VERIFY_PARAM_free(param);
+}
+
+class SslServerNameTest : public ::testing::Test
+{
+  protected:
+    void SetUp() override
+    {
+        ctx = SSL_CTX_new(TLS_client_method());
+        ASSERT_NE(nullptr, ctx);
+        ssl = SSL_new(ctx);
+        ASSERT_NE(nullptr, ssl);
+        ERR_clear_error();
+    }
+
+    void TearDown() override
+    {
+        SSL_free(ssl);
+        SSL_CTX_free(ctx);
+        ERR_clear_error();
+    }
+
+    const char *server_name() const
+    {
+        return SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+    }
+
+    SSL_CTX *ctx{nullptr};
+    SSL *ssl{nullptr};
+};
+
+TEST_F(SslServerNameTest, SendsHostName)
+{
+    EXPECT_EQ(nullptr, server_name());
+    ASSERT_EQ(1, lcbio_ssl_set_server_name(ssl, "db.example.com"));
+    EXPECT_STREQ("db.example.com", server_name());
+    EXPECT_EQ(0UL, ERR_peek_error());
+}
+
+TEST_F(SslServerNameTest, DropsTrailingDot)
+{
+    ASSERT_EQ(1, lcbio_ssl_set_server_name(ssl, "db.example.com."));
+    EXPECT_STREQ("db.example.com", server_name());
+    EXPECT_EQ(0UL, ERR_peek_error());
+}
+
+TEST_F(SslServerNameTest, LeavesOutIpLiterals)
+{
+    EXPECT_EQ(1, lcbio_ssl_set_server_name(ssl, "10.0.0.1"));
+    EXPECT_EQ(1, lcbio_ssl_set_server_name(ssl, "10.0.0.1."));
+    EXPECT_EQ(1, lcbio_ssl_set_server_name(ssl, "::1"));
+    EXPECT_EQ(nullptr, server_name());
+    EXPECT_EQ(0UL, ERR_peek_error());
+}
+
+TEST_F(SslServerNameTest, RejectsInvalidArguments)
+{
+    EXPECT_EQ(0, lcbio_ssl_set_server_name(nullptr, "db.example.com"));
+    EXPECT_EQ(0, lcbio_ssl_set_server_name(ssl, nullptr));
+    EXPECT_EQ(0, lcbio_ssl_set_server_name(ssl, ""));
+    EXPECT_EQ(0, lcbio_ssl_set_server_name(ssl, "."));
+    EXPECT_EQ(0, lcbio_ssl_set_server_name(ssl, std::string(256, 'a').c_str()));
+    EXPECT_EQ(nullptr, server_name());
+    EXPECT_EQ(0UL, ERR_peek_error());
 }
 
 #endif /* LCB_NO_SSL */

@@ -25,6 +25,7 @@
 #include <openssl/err.h>
 #include <openssl/opensslv.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 
 #ifdef _WIN32
 /* wincrypt.h requires the base types from windows.h */
@@ -525,6 +526,39 @@ int lcbio_ssl_set_expected_host(X509_VERIFY_PARAM *param, const char *host)
     return X509_VERIFY_PARAM_set1_host(param, host, 0) == 1;
 }
 
+int lcbio_ssl_set_server_name(SSL *ssl, const char *host)
+{
+    char name[TLSEXT_MAXLEN_host_name + 1];
+    ASN1_OCTET_STRING *ip;
+    size_t len;
+
+    if (ssl == NULL || host == NULL) {
+        return 0;
+    }
+    len = strlen(host);
+    /* RFC 6066 allows no trailing dot, and Erlang's TLS refuses a name that has one. */
+    if (len > 0 && host[len - 1] == '.') {
+        len--;
+    }
+    if (len == 0 || len > TLSEXT_MAXLEN_host_name) {
+        return 0;
+    }
+    memcpy(name, host, len);
+    name[len] = '\0';
+
+    ip = a2i_IPADDRESS(name);
+    if (ip != NULL) {
+        ASN1_OCTET_STRING_free(ip);
+        return 1;
+    }
+    if (SSL_set_tlsext_host_name(ssl, name) != 1) {
+        /* Don't leave the error for a later ERR_get_error() caller */
+        ERR_clear_error();
+        return 0;
+    }
+    return 1;
+}
+
 #ifdef _WIN32
 /*
  * SSL_CTX_set_default_verify_paths() reads only OpenSSL's OPENSSLDIR bundle,
@@ -787,9 +821,18 @@ lcb_STATUS lcbio_ssl_apply(lcbio_SOCKET *sock, lcbio_pSSLCTX sctx)
     }
 
     if (new_iot) {
+        SSL *ssl = ((lcbio_XSSL *)new_iot)->ssl;
+        const char *host = lcbio_get_host(sock)->host;
+
+        /* Proxies that route by server name refuse a handshake without one. */
+        if (!lcbio_ssl_set_server_name(ssl, host)) {
+            lcb_log(LOGARGS_S(sock->settings, LCB_LOG_ERROR), "Unable to set the TLS server name to \"%s\"", host);
+            lcbio_table_unref(new_iot);
+            return LCB_ERR_SSL_ERROR;
+        }
         /* Otherwise any trusted certificate is accepted for any server. */
-        if (sock->settings->ssl_verify_hostname &&
-            !lcbio_ssl_set_expected_host(SSL_get0_param(((lcbio_XSSL *)new_iot)->ssl), lcbio_get_host(sock)->host)) {
+        if (sock->settings->ssl_verify_hostname && !lcbio_ssl_set_expected_host(SSL_get0_param(ssl), host)) {
+            lcb_log(LOGARGS_S(sock->settings, LCB_LOG_ERROR), "Unable to require a certificate for \"%s\"", host);
             lcbio_table_unref(new_iot);
             return LCB_ERR_SSL_ERROR;
         }
