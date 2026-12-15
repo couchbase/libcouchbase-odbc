@@ -225,7 +225,7 @@ static const char *parse_number(cJSON *item, const char *num)
 {
     double n = 0, sign = 1, scale = 0;
     int subscale = 0, signsubscale = 1;
-    int64_t i = 0;
+    uint64_t i = 0; /* unsigned so that values up to UINT64_MAX keep their bit pattern; saturates beyond */
 
     /* Could use sscanf for this? */
     if (*num == '-')
@@ -236,14 +236,15 @@ static const char *parse_number(cJSON *item, const char *num)
         do {
             int d = (*num++ - '0');
             n = (n * 10.0) + d;
-            i = (i * 10) + d;
+            i = i > (UINT64_MAX - d) / 10 ? UINT64_MAX : (i * 10) + d;
         } while (*num >= '0' && *num <= '9'); /* Number? */
-    if (*num == '.') {
+    /* a '.' must be followed by a digit; the do/while below would otherwise consume the terminator */
+    if (*num == '.' && num[1] >= '0' && num[1] <= '9') {
         num++;
         do
             n = (n * 10.0) + (*num++ - '0'), scale--;
         while (*num >= '0' && *num <= '9');
-    }                               /* Fractional part? */
+    } /* Fractional part? */
     if (*num == 'e' || *num == 'E') /* Exponent? */
     {
         num++;
@@ -251,14 +252,34 @@ static const char *parse_number(cJSON *item, const char *num)
             num++;
         else if (*num == '-')
             signsubscale = -1, num++; /* With sign? */
-        while (*num >= '0' && *num <= '9')
-            subscale = (subscale * 10) + (*num++ - '0'); /* Number? */
+        while (*num >= '0' && *num <= '9') {
+            if (subscale < 100000)
+                subscale = (subscale * 10) + (*num - '0');
+            num++;
+        }
     }
 
     n = sign * n * pow(10.0, (scale + subscale * signsubscale)); /* number = +/- number.fraction * 10^+/- exponent */
 
     item->valuedouble = n;
-    item->valueint = (scale || subscale) ? (int64_t)n : ((int)sign * i);
+    if (scale || subscale) {
+        /* 0 * inf (an overflowing exponent on a zero mantissa, or an overflowing
+         * mantissa with an underflowing exponent) is NaN, which fails both clamps
+         * and would make the cast below undefined */
+        if (n != n)
+            item->valueint = 0;
+        else if (n >= 9223372036854775807.0)
+            item->valueint = INT64_MAX;
+        else if (n <= -9223372036854775808.0)
+            item->valueint = INT64_MIN;
+        else
+            item->valueint = (int64_t)n;
+    } else {
+        if (sign < 0 && i > (uint64_t)INT64_MAX + 1)
+            item->valueint = INT64_MIN;
+        else
+            item->valueint = (int64_t)(sign < 0 ? (uint64_t)0 - i : i);
+    }
     item->type = cJSON_Number;
     return num;
 }
@@ -283,6 +304,23 @@ static char *print_number(cJSON *item)
     return str;
 }
 
+static unsigned parse_hex4(const char *str)
+{
+    unsigned h = 0;
+    int k;
+    for (k = 0; k < 4; k++) {
+        unsigned char c = (unsigned char)str[k];
+        h <<= 4;
+        if (c >= '0' && c <= '9')
+            h += c - '0';
+        else if (c >= 'A' && c <= 'F')
+            h += 10 + c - 'A';
+        else if (c >= 'a' && c <= 'f')
+            h += 10 + c - 'a';
+    }
+    return h;
+}
+
 /* Parse the input text into an unescaped cstring, and populate item. */
 static const unsigned char firstByteMark[7] = {0x00, 0x00, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC};
 static const char *parse_string(cJSON *item, const char *str)
@@ -295,11 +333,30 @@ static const char *parse_string(cJSON *item, const char *str)
     if (*str != '\"')
         return 0; /* not a string! */
 
-    while (*ptr != '\"' && (unsigned char)*ptr > 31 && ++len)
-        if (*ptr++ == '\\')
-            ptr++; /* Skip escaped quotes. */
+    /* Each escape is validated here, so the copy loop below cannot run past the terminator and
+       never writes more than len bytes: \\uXXXX is 5 counted characters and at most 3 output bytes. */
+    while (*ptr != '\"' && (unsigned char)*ptr > 31) {
+        if (*ptr == '\\') {
+            ptr++;
+            if (*ptr == 'u') {
+                int k;
+                for (k = 1; k <= 4; k++)
+                    if (!isxdigit((unsigned char)ptr[k]))
+                        return 0;
+                /* \u0000 would end the C string early and silently truncate the value */
+                if (parse_hex4(ptr + 1) == 0)
+                    return 0;
+            } else if ((unsigned char)*ptr <= 31) {
+                return 0;
+            }
+        }
+        ptr++;
+        len++;
+    }
+    if (*ptr != '\"')
+        return 0; /* unterminated */
 
-    out = (char *)cJSON_malloc(len + 1); /* This is how long we need for the string, roughly. */
+    out = (char *)cJSON_malloc(len + 1);
     if (!out)
         return 0;
 
@@ -327,7 +384,7 @@ static const char *parse_string(cJSON *item, const char *str)
                     *ptr2++ = '\t';
                     break;
                 case 'u': /* transcode utf16 to utf8. DOES NOT SUPPORT SURROGATE PAIRS CORRECTLY. */
-                    sscanf(ptr + 1, "%4x", &uc); /* get the unicode char. */
+                    uc = parse_hex4(ptr + 1);
                     len = 3;
                     if (uc < 0x80)
                         len = 1;
@@ -427,11 +484,16 @@ static char *print_string(cJSON *item)
 }
 
 /* Predeclare these prototypes. */
-static const char *parse_value(cJSON *item, const char *value);
+/* Same default as upstream cJSON 1.7: bounds parser recursion on hostile input. */
+#ifndef CJSON_NESTING_LIMIT
+#define CJSON_NESTING_LIMIT 1000
+#endif
+
+static const char *parse_value(cJSON *item, const char *value, int depth);
 static char *print_value(cJSON *item, int depth, int fmt);
-static const char *parse_array(cJSON *item, const char *value);
+static const char *parse_array(cJSON *item, const char *value, int depth);
 static char *print_array(cJSON *item, int depth, int fmt);
-static const char *parse_object(cJSON *item, const char *value);
+static const char *parse_object(cJSON *item, const char *value, int depth);
 static char *print_object(cJSON *item, int depth, int fmt);
 
 /* Utility to jump whitespace and cr/lf */
@@ -458,7 +520,7 @@ cJSON *cJSON_Parse(const char *value)
 
     c->alloc_pool = pool;
 
-    if (!parse_value(c, skip(value))) {
+    if (!parse_value(c, skip(value), 0)) {
         cJSON_Delete(c);
         return 0;
     }
@@ -476,7 +538,7 @@ char *cJSON_PrintUnformatted(cJSON *item)
 }
 
 /* Parser core - when encountering text, process appropriately. */
-static const char *parse_value(cJSON *item, const char *value)
+static const char *parse_value(cJSON *item, const char *value, int depth)
 {
     if (!value)
         return 0; /* Fail on null. */
@@ -499,11 +561,10 @@ static const char *parse_value(cJSON *item, const char *value)
     if (*value == '-' || (*value >= '0' && *value <= '9')) {
         return parse_number(item, value);
     }
-    if (*value == '[') {
-        return parse_array(item, value);
-    }
-    if (*value == '{') {
-        return parse_object(item, value);
+    if (*value == '[' || *value == '{') {
+        if (depth >= CJSON_NESTING_LIMIT)
+            return 0;
+        return *value == '[' ? parse_array(item, value, depth + 1) : parse_object(item, value, depth + 1);
     }
 
     return 0; /* failure. */
@@ -542,7 +603,7 @@ static char *print_value(cJSON *item, int depth, int fmt)
 }
 
 /* Build an array from input text. */
-static const char *parse_array(cJSON *item, const char *value)
+static const char *parse_array(cJSON *item, const char *value, int depth)
 {
     cJSON *child;
     if (*value != '[')
@@ -556,7 +617,7 @@ static const char *parse_array(cJSON *item, const char *value)
     item->child = child = cJSON_New_Item(item);
     if (!item->child)
         return 0;                                  /* memory fail */
-    value = skip(parse_value(child, skip(value))); /* skip any spacing, get the value. */
+    value = skip(parse_value(child, skip(value), depth)); /* skip any spacing, get the value. */
     if (!value)
         return 0;
 
@@ -567,7 +628,7 @@ static const char *parse_array(cJSON *item, const char *value)
         child->next = new_item;
         new_item->prev = child;
         child = new_item;
-        value = skip(parse_value(child, skip(value + 1)));
+        value = skip(parse_value(child, skip(value + 1), depth));
         if (!value)
             return 0; /* memory fail */
     }
@@ -644,7 +705,7 @@ static char *print_array(cJSON *item, int depth, int fmt)
 }
 
 /* Build an object from the text. */
-static const char *parse_object(cJSON *item, const char *value)
+static const char *parse_object(cJSON *item, const char *value, int depth)
 {
     cJSON *child;
     if (*value != '{')
@@ -656,6 +717,8 @@ static const char *parse_object(cJSON *item, const char *value)
         return value + 1; /* empty array. */
 
     item->child = child = cJSON_New_Item(item);
+    if (!item->child)
+        return 0; /* memory fail */
     value = skip(parse_string(child, skip(value)));
     if (!value)
         return 0;
@@ -663,7 +726,7 @@ static const char *parse_object(cJSON *item, const char *value)
     child->valuestring = 0;
     if (*value != ':')
         return 0;                                      /* fail! */
-    value = skip(parse_value(child, skip(value + 1))); /* skip any spacing, get the value. */
+    value = skip(parse_value(child, skip(value + 1), depth)); /* skip any spacing, get the value. */
     if (!value)
         return 0;
 
@@ -681,7 +744,7 @@ static const char *parse_object(cJSON *item, const char *value)
         child->valuestring = 0;
         if (*value != ':')
             return 0;                                      /* fail! */
-        value = skip(parse_value(child, skip(value + 1))); /* skip any spacing, get the value. */
+        value = skip(parse_value(child, skip(value + 1), depth)); /* skip any spacing, get the value. */
         if (!value)
             return 0;
     }

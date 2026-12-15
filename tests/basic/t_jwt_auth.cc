@@ -117,6 +117,18 @@ TEST_F(JwtAuthTest, JwtParseValidNoExp)
     lcbauth_unref(auth);
 }
 
+TEST_F(JwtAuthTest, JwtParseExpOutOfRange)
+{
+    /* payload={"sub":"big","exp":1e999}: exp is inf as a double and clamps to INT64_MAX */
+    static const char jwt[] = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
+                              ".eyJzdWIiOiJiaWciLCJleHAiOjFlOTk5fQ"
+                              ".sig";
+    lcb_AUTHENTICATOR *auth = lcbauth_new();
+    EXPECT_EQ(LCB_SUCCESS, lcbauth_set_jwt(auth, jwt, strlen(jwt)));
+    EXPECT_EQ("jwt(exp=" + std::to_string(INT64_MAX) + ", sub=big)", auth->auth_summary());
+    lcbauth_unref(auth);
+}
+
 TEST_F(JwtAuthTest, JwtParseRejectTwoParts)
 {
     /* Must require exactly 3 dot-separated components */

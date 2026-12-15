@@ -145,7 +145,9 @@ static lcb_STATUS parse_jwt(const std::string &token, int64_t &exp_out, jwt_clai
     /* Step 4 */
     cJSON *exp_item = cJSON_GetObjectItem(payload, "exp");
     if (exp_item != nullptr && exp_item->type == cJSON_Number) {
-        exp_out = static_cast<int64_t>(exp_item->valuedouble);
+        /* valueint is the parser's range-checked conversion; casting valuedouble here is undefined
+           for inf, nan or anything outside int64 */
+        exp_out = exp_item->valueint;
     }
 
     /* Step 5 */
